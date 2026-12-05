@@ -32,6 +32,11 @@ dependencies = [
     "pytest==9.1.1",
 ]
 
+[project.optional-dependencies]
+ocr = [
+    "pytesseract>=0.3.13",
+]
+
 [tool.uv]
 package = false   # a collection of scripts, not an installable package
 # torch comes from PyPI by default (CUDA 13 on Linux). Explorer's GPU drivers predate CUDA 13,

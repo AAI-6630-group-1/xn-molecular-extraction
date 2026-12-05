@@ -271,3 +271,41 @@ def test_regions_csv_keeps_the_contract_columns_first(tmp_path):
         header = next(csv.reader(stream))
     assert header[:len(REGION_COLUMNS)] == REGION_COLUMNS
     assert header[len(REGION_COLUMNS):] == frontend.CROP_COLUMNS
+
+
+# ---------------------------------------------------------------------------------------------------------
+# A box inside a larger, at least as confident box is a duplicate (paper 6 page 19, the NR-7h structure)
+# ---------------------------------------------------------------------------------------------------------
+PAGE_300DPI = {"pixel_to_pdf": [0.24, 0, 0, 0.24, 0, 0], "width_px": 2250, "height_px": 3250}
+
+
+def pixels(box_pt):
+    return tuple(v / 0.24 for v in box_pt)
+
+
+def test_the_right_half_of_a_molecule_is_a_duplicate_of_the_whole():
+    """Real boxes: the whole drawing at 0.87 and its right half at 0.50 (read as a wrong, partial molecule)."""
+    whole = Detection(*pixels((227.38, 75.34, 337.83, 215.96)), 0.8708)
+    half = Detection(*pixels((281.12, 75.41, 337.37, 218.06)), 0.503)
+    made = frontend.make_regions("6", 19, PAGE_300DPI, [whole, half], accept=0.5, pad=10)
+    (first, first_crop), (second, second_crop) = made
+    assert first["gate"] == "molecule" and first_crop is not None and first["crop_path"]
+    assert second["gate"] == "non_molecule" and second["reason"] == "inside 6-p19-0"     # kept, with the reason
+    assert second_crop is None and second["crop_path"] == "" and second["crop_x0"] == ""  # no crop is written for it
+
+
+def test_boxes_that_are_not_inside_another_are_all_kept():
+    side_by_side = [Detection(100, 100, 300, 300, 0.9), Detection(320, 100, 520, 300, 0.9)]
+    half_overlap = [Detection(100, 100, 300, 300, 0.9), Detection(200, 100, 400, 300, 0.9)]       # 50% of the second is inside
+    small_but_surer = [Detection(100, 100, 500, 500, 0.6), Detection(200, 200, 300, 300, 0.95)]   # a surer box inside a looser one
+    for detections in (side_by_side, half_overlap, small_but_surer):
+        made = frontend.make_regions("7", 1, PAGE_300DPI, detections, accept=0.5, pad=10)
+        assert [r["gate"] for r, _ in made] == ["molecule", "molecule"], detections
+
+
+def test_equal_confidence_still_removes_the_contained_box_and_a_rejected_box_is_never_a_container():
+    made = frontend.make_regions("7", 1, PAGE_300DPI, [Detection(100, 100, 500, 500, 0.8), Detection(150, 150, 300, 300, 0.8)], 0.5, 10)
+    assert [r["gate"] for r, _ in made] == ["molecule", "non_molecule"]
+    too_thin = Detection(100, 100, 2000, 110, 0.99)                       # rejected on aspect ratio, so it contains nothing
+    made = frontend.make_regions("7", 1, PAGE_300DPI, [too_thin, Detection(500, 100, 700, 108, 0.9)], 0.5, 10)
+    assert made[0][0]["gate"] == "non_molecule" and made[1][0]["reason"] != "inside 7-p1-0"

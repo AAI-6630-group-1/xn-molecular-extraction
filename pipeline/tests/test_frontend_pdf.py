@@ -242,3 +242,97 @@ def test_command_line_accepts_the_caption_strategy(tmp_path):
                           "--skip-detection", "--table-strategy", "captions"])
     assert code == 0
     assert json.loads((out / "run.json").read_text())["settings"]["table_strategy"] == "captions"
+
+
+# ---------------------------------------------------------------------------------------------------------
+# Tables with no text layer, read by OCR (--ocr tesseract). These need PyMuPDF and the tesseract program; the OCR
+# ones are skipped without tesseract. NOT RUN when written (the author's sandbox has no PyMuPDF): the first run is
+# the check of TesseractOcr.render, the one piece nothing else exercises.
+# ---------------------------------------------------------------------------------------------------------
+from pipeline import ocr as ocr_tools                                    # noqa: E402
+
+needs_tesseract = pytest.mark.skipif(not ocr_tools.ocr_available(), reason="needs the tesseract program and pytesseract")
+
+
+def picture_table_pdf(tmp_path):
+    """A caption in the text layer, and under it a picture of a table with no rules: header, three rows, a box per row."""
+    from PIL import Image, ImageDraw, ImageFont
+    png = Image.new("L", (1200, 560), 255)                                # placed 300 x 140 pt: 4 px per point
+    draw, font = ImageDraw.Draw(png), ImageFont.load_default(size=40)
+    for x, text in ((20, "Compd"), (400, "Structure"), (800, "Value")):
+        draw.text((x, 20), text, fill=0, font=font)
+    for k, (label, value) in enumerate((("A12", "6.9"), ("B34", "17"), ("C56", "4.2"))):
+        y = 150 + 130 * k
+        draw.text((20, y + 30), label, fill=0, font=font)
+        draw.text((800, y + 30), value, fill=0, font=font)
+        draw.rectangle([380, y, 700, y + 100], outline=0, width=3)        # stands in for a drawing
+    png.save(tmp_path / "table.png")
+    pdf = tmp_path / "picture.pdf"
+    with pymupdf.open() as doc:
+        page = doc.new_page(width=400, height=400)
+        page.insert_text((40, 60), "Table 1. A table that is only a picture, with its caption in the text layer of this page", fontsize=7)
+        page.insert_image(pymupdf.Rect(40, 100, 340, 240), filename=str(tmp_path / "table.png"))
+        doc.save(pdf)
+    return pdf
+
+
+# the three placeholder "drawings" as the detector would give them: pixels of the 144 dpi page image (2 px per point)
+PICTURE_BOXES = [(270, 275, 430, 325, 0.9), (270, 340, 430, 390, 0.9), (270, 405, 430, 455, 0.9)]
+
+
+def test_a_picture_table_is_left_alone_without_ocr(tmp_path):
+    out = tmp_path / "run"
+    run_frontend({"7": picture_table_pdf(tmp_path)}, out, Settings(dpi=144, table_strategy="captions"),
+                 detector=FakeDetector(PICTURE_BOXES), dataset="test")
+    (table,) = read_jsonl(out / "papers/7/tables.jsonl")
+    assert table["status"] == "abstain" and table["text_source"] == "pdf" and table["rows"] == []
+
+
+@needs_tesseract
+def test_a_picture_table_without_rules_is_read_by_ocr(tmp_path):
+    out = tmp_path / "run"
+    run_frontend({"7": picture_table_pdf(tmp_path)}, out, Settings(dpi=144, table_strategy="captions", ocr="tesseract"),
+                 detector=FakeDetector(PICTURE_BOXES), dataset="test")
+    (table,) = read_jsonl(out / "papers/7/tables.jsonl")
+    assert table["status"] == "ok" and table["text_source"] == "ocr", table["reason"]
+    assert [r["label"] for r in table["rows"]] == ["A12", "B34", "C56"]
+    assert [r["cells"][-1]["text"] for r in table["rows"]] == ["6.9", "17", "4.2"]
+    assert [r["cells"][1]["box_id"] for r in table["rows"]] == ["7-p1-0", "7-p1-1", "7-p1-2"]   # each row's drawing
+    assert table["columns"][0]["heading"] == "Compd" and table["columns"][1]["heading"] == "Structure"
+    assert frontend.validate_run(out) == []
+    assert json.loads((out / "run.json").read_text())["settings"]["ocr"] == "tesseract"
+
+
+@needs_tesseract
+def test_a_ruled_table_whose_text_is_a_picture_is_read_cell_by_cell(tmp_path):
+    """Rules are vector lines (found as usual); the words are a picture, so there is no text in the table (as paper 2 Table 1)."""
+    from PIL import Image, ImageDraw, ImageFont
+    png = Image.new("L", (640, 640), 255)                                 # placed 160 x 160 pt at (40, 100): 4 px per point
+    draw, font = ImageDraw.Draw(png), ImageFont.load_default(size=44)
+    for x, text in ((30, "Compd"), (260, "R1"), (500, "X")):
+        draw.text((x, 40), text, fill=0, font=font)
+    for k, (label, letter) in enumerate((("1", "C"), ("2", "C"), ("3", "N"))):
+        draw.text((60, 200 + 160 * k), label, fill=0, font=font)
+        draw.text((520, 200 + 160 * k), letter, fill=0, font=font)
+    draw.rectangle([300, 170, 420, 260], outline=0, width=3)               # a drawing in row 1's R1 cell
+    png.save(tmp_path / "text.png")
+    pdf = tmp_path / "ruled.pdf"
+    spans = [(40, 100), (100, 160), (160, 200)]
+    with pymupdf.open() as doc:
+        page = doc.new_page(width=300, height=300)
+        page.insert_text((40, 60), "Table 1. A ruled table whose cell text is a picture, not text", fontsize=7)
+        page.insert_image(pymupdf.Rect(40, 100, 200, 260), filename=str(tmp_path / "text.png"))
+        for y in (100, 130):
+            for a, b in spans:
+                page.draw_line((a, y), (b, y), width=0.8)
+        page.draw_line((40, 260), (200, 260), width=0.5)
+        doc.save(pdf)
+    out = tmp_path / "run"
+    run_frontend({"7": pdf}, out, Settings(dpi=144, table_strategy="captions", ocr="tesseract"),
+                 detector=FakeDetector([(230, 285, 290, 330, 0.9)]), dataset="test")
+    (table,) = read_jsonl(out / "papers/7/tables.jsonl")
+    assert table["status"] == "ok" and table["text_source"] == "ocr", table["reason"]
+    assert [c["heading"] for c in table["columns"]][:3] == ["Compd", "R1", "X"]
+    assert [r["label"] for r in table["rows"]] == ["1", "2", "3"]
+    assert [r["cells"][2]["text"] for r in table["rows"]] == ["C", "C", "N"]
+    assert table["rows"][0]["cells"][1]["box_id"] == "7-p1-0"
