@@ -132,14 +132,15 @@ A ruled table is read by OCR only if it holds at least one detected drawing: OCR
 Unit and integration tests: `uv run pytest pipeline/tests` passes. The front end has 64 tests plus 40 for the duplicate-box rule, narrow columns and OCR. 85 of them are in the four unit-test files and need no PDF (five of those read
 synthetic images and are skipped without tesseract); the other new ones are PDF-level tests (two are skipped without tesseract).
 
-Run on the six internal papers (`benchmarks/results/PeterAdr14/2026-11-10_frontend_internal/`, with `run.json`):
+Run on the six internal papers with OCR (`benchmarks/results/PeterAdr14/2026-12-04_frontend_ocr_internal/`, with `run.json`; the run before OCR is
+`2026-11-10_frontend_internal/`, and the two differ in exactly three tables, listed below, and one duplicate box in paper 6):
 
 | | Result |
 |---|---|
-| Molecule boxes | 233 (papers 1, 2, 4, 6, 16, 19: 18, 74, 77, 2, 8, 54), the same count as the team baseline |
-| Tables | 25 `Table N.` captions found; 18 built (`ok`); 7 `abstain`, each with its reason in the file |
-| Scaffold links | 7 distinct scaffold drawings linked |
-| Abstains | no text layer: paper 1 Table 1, paper 2 Table 1 (21 rows built from 56 drawings, text empty); no rule grid (structure-drawing tables): paper 4 Tables 1 and 5, paper 19 Tables 7 and 11; cut by the page edge: paper 19 Table 2 |
+| Boxes | 233 (papers 1, 2, 4, 6, 16, 19: 18, 74, 77, 2, 8, 54), the same count as the team baseline; 232 are `molecule` and 1 (paper 6) is a `non_molecule` duplicate |
+| Tables | 25 `Table N.` captions found; 21 built (`ok`, 3 of them by OCR); 4 `abstain`, each with its reason in the file (before OCR: 18 and 7) |
+| Scaffold links | 9 distinct scaffold drawings linked (before OCR: 7) |
+| Abstains | paper 1 Table 1 (no text layer; it holds no structures, so OCR is not used); paper 19 Tables 7 and 11 (structure tables with no rule grid; OCR read them badly and the quality gate refused them); paper 19 Table 2 (cut by the page edge) |
 
 **Tables read by OCR (paper 2 Table 1 and paper 4 Tables 1 and 5).** These three have no text in the PDF: paper 2 Table 1's text is outlined, and paper 4's two tables are
 600 ppi embedded pictures. With `--ocr tesseract` they come out as `ok` records with `text_source: ocr`:

@@ -1,17 +1,21 @@
-# Front end on the six internal papers (2026-11-10)
+# Front end with OCR, six internal papers (2026-12-04)
 
-Output of `pipeline/frontend.py` (PR #111) on papers 1, 2, 4, 6, 16 and 19,
-uploaded by Peter on 2026-11-10. Per paper: `pages.jsonl`, `text.jsonl`,
-`regions.csv` and `tables.jsonl`, in the layout of `pipeline/INTERFACES.md`.
-
-The page images (`pages/`, about 120 MB) and molecule crops (`crops/`) were left
-out, following CONTRIBUTING.md: they are rendered from the papers, and papers 1,
-2 and 6 are CC BY-NC-ND. `image_path` in `pages.jsonl` and `crop_path` in
-`regions.csv` therefore point at files that are not here. 'run.json' was added afterwards, from a fresh run of the same command and code. The four text files per paper in this folder are byte-identical to that run’s output (checked file by file). To get the images back, rerun the front end:
+Run by Peter (PeterAdr14) for #121 (part of 2.4, #9). Code: this branch, `pipeline/frontend.py` and `pipeline/ocr.py` (commit in `run.json`).
+Model: MolDetV2, 300 dpi, 960 px, conf 0.5, pad 10 px. OCR: Tesseract (version in `run.json`).
 
 ```bash
-uv run python -m pipeline.frontend --table-strategy captions --out data/pipeline_runs/frontend-all
+uv run python -m pipeline.frontend --table-strategy captions --ocr tesseract --out data/pipeline_runs/frontend-ocr
 ```
 
-The table records need no images, so assembly and table analysis can read
-`papers/<paper_id>/tables.jsonl` from this folder directly.
+Compared with `../2026-11-10_frontend_internal/` (the run before OCR):
+
+| | Before OCR | This run |
+|---|---|---|
+| Boxes | 233 `molecule` | 232 `molecule`, 1 `non_molecule` (paper 6: a box inside the whole NR-7h drawing) |
+| Tables | 25: 18 ok, 7 abstain | 25: 21 ok, 4 abstain |
+| Tables that changed | | `2-p5-tab0` (21 rows, 7 columns), `4-p4-tab0` (7 rows), `4-p8-tab1` (3 rows), all read by OCR (`text_source: ocr`) |
+| Still abstain | | paper 1 Table 1 (no structures), paper 19 Tables 2, 7, 11 |
+
+The OCR'd tables have correct row labels and drawing links; some headings and a few value cells (half-life, one warhead) are wrong or empty, see
+`pipeline/FRONTEND.md`. The chain (reading, assembly, export, score) has NOT been rerun on this output. Page images and crops are not committed
+(papers 1, 2 and 6 are CC BY-NC-ND).

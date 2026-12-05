@@ -37,7 +37,7 @@
       "sha256": "ea5f5e9aa155869ba436659cee85e6eaeb3ee5ed0322f0e8f073fef5dd75395b"
     }
   },
-  "git_commit": "6dadbe0f368f2e66a45d5a9ab6e3fbb604482f3b-dirty",
+  "git_commit": "b5965fbf1fae7a361c23f677dbd1ca2aca407205",
   "hardware": "arm64 Darwin 27.2.0, cpu",
   "versions": {
     "python": "3.11.6",
@@ -163,5 +163,5 @@
       }
     }
   },
-  "runtime_s": 58.727
+  "runtime_s": 58.576
 }
