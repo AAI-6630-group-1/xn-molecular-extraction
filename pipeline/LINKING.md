@@ -12,7 +12,8 @@ uv run pytest pipeline/tests/test_linking.py
 ## Rules
 
 1. **Label:** a text record whose whole text is one compound label, such as `12a`,
-   `7`, `NR-7h`, `S3` or `(14b)`. Text inside a table is never a drawing's label.
+   `7`, `NR-7h`, `S3` or `(14b)`. Text inside a table is never a drawing's label,
+   and an OCR line that repeats a PDF label at the same place is dropped.
 2. **Table rows:** each row links to the table's scaffold. This is the front end's
    `scaffold_box_id` if it is set, otherwise the closest scaffold above the table
    on the same page (a region with role `scaffold`, or one whose reading contains
@@ -90,6 +91,33 @@ rule found). Table 5's 20 rows are kinases, not compounds. So no drawing in the
 run carries those labels, and the activity rows abstain. Reading those three
 tables in the front end is the step that would add them; once it does, the same
 linking rules apply.
+
+## Update (Dec 4): fixes from Will's review of PR #123
+
+- **OCR copies of PDF labels.** OCR reads whole pages, so a label that is in the
+  PDF text comes back a second time from OCR at almost the same place, and the
+  two copies tied for the drawing. Now an OCR line is dropped when the PDF text
+  has the same label at an overlapping place (table text included, so an OCR
+  copy of a table label can't become a drawing's label). `check_linking.py` has
+  a new last table for this case, PDF lines plus OCR lines:
+
+  | PDF lines plus OCR lines | Linked (of 233) | Confirmed | Wrong | Ties |
+  |---|---|---|---|---|
+  | Before | 47 | 24 | 2 | 6 |
+  | After | 50 | 24 | 2 | 2 |
+
+  This is now the same as OCR lines alone (50, 24, 2). The test
+  `test_ocr_copy_of_a_pdf_label_does_not_tie` is Will's repro on the fixture.
+- **More text that is not a label:** activity measures (`IC50`, `pIC50`, `EC50`,
+  `Ki2`), figure references (`Fig1`), `Cl2` and `Br2`, and years (`2026`). This
+  changes nothing on the six papers; it keeps OCR of plot axes and figure
+  panels from naming a drawing.
+- **Activity rows** link only to drawings labelled on their own. A compound
+  defined by an R-group row (scaffold plus substituents) has no drawing of its
+  own, so its activity row abstains. This does not change the score: assembly
+  builds that compound from its R-group row.
+- `ocr_text.py` takes `--boxes` and `--pdfs` like `check_linking.py`, and its
+  docstring gives the macOS/Linux and Windows commands.
 
 ## Next steps
 

@@ -5,11 +5,17 @@ inside figure images, so the PDF text layer misses them. This renders the
 pages that hold the Phase 1 MolDetV2 boxes, runs RapidOCR on them, and maps
 each text line back to PDF points the same way pipeline/smoke.py does.
 
-It runs in its own environment, not the shared one:
+It runs in its own environment, not the shared one (on Windows, use
+.venv-ocr\Scripts\ in place of .venv-ocr/bin/):
 
     python -m venv .venv-ocr
-    .venv-ocr/Scripts/pip install -r pipeline/requirements-ocr.txt
-    .venv-ocr/Scripts/python -m pipeline.ocr_text --out data/liba-jin/ocr_text
+    .venv-ocr/bin/pip install -r pipeline/requirements-ocr.txt
+    .venv-ocr/bin/python -m pipeline.ocr_text --paper-dir <run>/papers/<paper_id>
+    .venv-ocr/bin/python -m pipeline.ocr_text --out data/liba-jin/ocr_text
+
+--paper-dir OCRs one paper of a pipeline run; --out OCRs the six internal
+papers for check_linking.py. --boxes, --pdfs and --pdf change the default
+input files.
 
 AI disclosure: Claude Code wrote this experiment at Jin's request.
 """
@@ -24,8 +30,10 @@ import numpy as np
 import pymupdf
 from rapidocr_onnxruntime import RapidOCR
 
+# Defaults, relative to the repo root; each can be changed on the command line.
 ROOT = Path(__file__).resolve().parents[1]
 RUN = ROOT / "benchmarks/results/willdaly/2026-10-06_moldetv2-molglyph-pad0_internal/predictions.csv"
+PDFS = ROOT / "data/internal"
 DPI = 300
 
 
@@ -69,22 +77,24 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="OCR the pages that hold molecule boxes.")
     parser.add_argument("--out", type=Path, help="folder for <paper_id>.jsonl files (Phase 1 boxes)")
     parser.add_argument("--paper-dir", type=Path, help="a run's papers/<paper_id>/ folder instead")
-    parser.add_argument("--pdf", type=Path, help="the paper's PDF (default data/internal/<paper_id>.pdf)")
+    parser.add_argument("--boxes", type=Path, default=RUN, help="with --out: Phase 1 predictions.csv")
+    parser.add_argument("--pdfs", type=Path, default=PDFS, help="folder with <paper_id>.pdf")
+    parser.add_argument("--pdf", type=Path, help="with --paper-dir: the paper's PDF (default <pdfs>/<paper_id>.pdf)")
     args = parser.parse_args()
     if args.paper_dir:
-        pdf = args.pdf or ROOT / "data/internal" / f"{args.paper_dir.name}.pdf"
+        pdf = args.pdf or args.pdfs / f"{args.paper_dir.name}.pdf"
         count = ocr_paper_dir(RapidOCR(), args.paper_dir, pdf)
         print(f"paper {args.paper_dir.name}: {count} OCR lines in {args.paper_dir / 'ocr_text.jsonl'}")
         return
     if not args.out:
         parser.error("give --paper-dir or --out")
-    with RUN.open(encoding="utf-8") as stream:
+    with args.boxes.open(encoding="utf-8") as stream:
         pages = sorted({(row["paper_id"], int(row["page"])) for row in csv.DictReader(stream)})
     args.out.mkdir(parents=True, exist_ok=True)
     engine = RapidOCR()
     for paper_id in sorted({paper for paper, _ in pages}, key=int):
         records = []
-        with pymupdf.open(ROOT / "data/internal" / f"{paper_id}.pdf") as doc:
+        with pymupdf.open(args.pdfs / f"{paper_id}.pdf") as doc:
             for paper, number in pages:
                 if paper == paper_id:
                     records += ocr_page(engine, doc[number - 1], paper_id, number)

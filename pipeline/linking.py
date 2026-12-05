@@ -20,7 +20,9 @@ readings.csv) and writes links.jsonl, as set out in pipeline/INTERFACES.md
    as a drawing's label.
 
 If the paper folder also holds ocr_text.jsonl (text.jsonl records with
-source=ocr, from pipeline/ocr_text.py), those lines are used as labels too.
+source=ocr, from pipeline/ocr_text.py), those lines are used as labels too,
+except where OCR reads again a label that the PDF text already has at the
+same place.
 
     python -m pipeline.linking data/pipeline_runs/<run_id>/papers/<paper_id>
 
@@ -42,12 +44,17 @@ LINK_COLUMNS = "paper_id link_id box_id label table_id row_id evidence_block_ids
 LABEL = re.compile(r"[(\[]?([A-Za-z]{0,4}[-_]?\d{1,4}[a-z]{0,2}'?)[)\]]?")
 # Text shaped like a label that names something else: a protein or kinase
 # (MKK4, NTRK1: three or more capitals before the number), an amino-acid
-# residue (Glu179) or an atom group drawn in a structure (NH2, CH3, SO2).
+# residue (Glu179), an atom group drawn in a structure (NH2, CH3, SO2, Cl2),
+# an R-group position (R1, R2a), an activity measure (IC50, pIC50, EC50, Ki2),
+# a figure reference (Fig1) or a year (2026).
 NOT_A_LABEL = re.compile(
     r"[A-Z]{3,}\d+[a-z]?"
     r"|(?:Ala|Arg|Asn|Asp|Cys|Gln|Glu|Gly|His|Ile|Leu|Lys|Met|Phe|Pro|Ser|Thr|Trp|Tyr|Val)\d+"
-    r"|(?:NH|CH|OH|SH|CF|SO|NO|CO)\d"
-    r"|R\d+[a-z]?")  # an R-group position (R1, R2a), not a compound
+    r"|(?:NH|CH|OH|SH|CF|SO|NO|CO|Cl|Br)\d"
+    r"|R\d+[a-z]?"
+    r"|p?(?:IC|EC|GI|CC|LD|ED)\d\d|Ki\d+"
+    r"|Fig\d+[a-z]?"
+    r"|(?:19|20)\d\d")
 MAX_GAP = 0.6     # farthest a label may sit from its drawing, in drawing heights
 TIE = 0.1          # two labels closer in score than this are a tie
 TABLE_TIE_PT = 10  # two scaffolds closer to a table than this (points) are a tie
@@ -79,6 +86,31 @@ def as_label(text: str) -> str | None:
 
 def bounds(record: dict) -> tuple[float, float, float, float]:
     return tuple(float(record[key]) for key in ("x0", "y0", "x1", "y1"))
+
+
+def overlaps(a: tuple, b: tuple) -> bool:
+    """True if two (x0, y0, x1, y1) boxes share some area."""
+    return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
+
+
+def drop_ocr_copies(pdf_blocks: list[dict], ocr_blocks: list[dict]) -> list[dict]:
+    """Drop OCR lines that read again a label the PDF text has at the same place.
+
+    OCR reads whole pages, so a label that is in the PDF text layer comes back
+    a second time from OCR. Kept, the two copies would tie for the same drawing
+    and it would abstain. Table text counts too, so an OCR copy of a table
+    label can't become a drawing's label.
+    """
+    pdf_labels = [(int(block["page"]), as_label(block["text"]), bounds(block))
+                  for block in pdf_blocks if as_label(block["text"])]
+    kept = []
+    for block in ocr_blocks:
+        label, page, box = as_label(block["text"]), int(block["page"]), bounds(block)
+        if label and any(page == other_page and label == other and overlaps(box, other_box)
+                         for other_page, other, other_box in pdf_labels):
+            continue
+        kept.append(block)
+    return kept
 
 
 def label_distance(drawing: tuple, label: tuple) -> tuple[float, str] | None:
@@ -144,7 +176,12 @@ def is_rgroup_table(table: dict) -> bool:
 
 
 def link_activity_rows(links: list[dict]) -> None:
-    """Point each activity-table row at the drawing that has the same label."""
+    """Point each activity-table row at the drawing that has the same label.
+
+    Only drawings labelled on their own count. A compound defined by a row of
+    an R-group table (scaffold plus substituents) has no drawing of its own,
+    so its activity row abstains; assembly builds it from the R-group row.
+    """
     by_label = {}
     for link in links:
         if link["status"] == "ok" and not link["row_id"]:
@@ -245,10 +282,11 @@ def link_paper(paper_dir: Path) -> list[dict]:
     paper_id = paper_dir.name
     blocks = read_jsonl(paper_dir / "text.jsonl")
     if (paper_dir / "ocr_text.jsonl").is_file():
-        for block in read_jsonl(paper_dir / "ocr_text.jsonl"):
+        ocr_blocks = read_jsonl(paper_dir / "ocr_text.jsonl")
+        for block in ocr_blocks:
             # OCR often reads the digit 1 as l or I next to other digits (1la for 11a).
             block["text"] = re.sub(r"(?<=\d)[lI]|[lI](?=\d)", "1", block["text"])
-            blocks.append(block)
+        blocks += drop_ocr_copies(blocks, ocr_blocks)
     regions = read_csv(paper_dir / "regions.csv")
     tables = read_jsonl(paper_dir / "tables.jsonl")
     readings = read_csv(paper_dir / "readings.csv")

@@ -41,13 +41,18 @@ Writes `links.jsonl`, one record per drawing or table row:
 
 1. **Label:** a text line whose whole text is one label (`12a`, `7`, `NR-7h`,
    `(14b)`). Label-shaped text that names something else is skipped: proteins
-   (`MKK4`), residues (`Glu179`), atom groups (`NH2`), R positions (`R2`).
+   (`MKK4`), residues (`Glu179`), atom groups (`NH2`, `Cl2`), R positions (`R2`),
+   activity measures (`IC50`), figure references (`Fig1`) and years (`2026`).
+   An OCR line that repeats a PDF label at the same place is dropped, so the
+   two copies don't tie.
 2. **Drawing → label:** the closest label below the drawing (or in its lower
    half), within 0.6 drawing heights; a label above counts 1.5 times farther.
    Each label goes to one drawing. Ties and labels taken by a closer drawing abstain.
 3. **R-group table row → scaffold:** the front end's `scaffold_box_id`, else the
    closest scaffold above the table on the same page. A drawn cell links to its row.
 4. **Activity-table row (no R column) → drawing:** the drawing that got the same label.
+   Only drawings labelled on their own count; a compound defined by an R-group
+   row has no drawing of its own, so its activity row abstains.
 
 Why rules and not a trained model: there is no labelled training data for
 label–drawing pairs, the papers follow a strong layout convention (label just
@@ -89,17 +94,18 @@ and `test_fixture_gives_the_expected_links` checks it.
 
 **Real input:** six internal papers, Phase 1 boxes. PDF text alone: 1 link
 confirmed by the answer key. With OCR: 50 of 233 boxes linked, 24 confirmed,
-2 wrong. On paper 19 with the front end's tables: 48 rows and 12 drawings
-linked. Details in [`../LINKING.md`](../LINKING.md).
+2 wrong, the same with PDF text and OCR together. On paper 19 with the front
+end's tables: 48 rows and 12 drawings linked. Details in
+[`../LINKING.md`](../LINKING.md).
 
 ## Run it
 
 ```bash
 python -m pipeline.linking <run>/papers/<paper_id>
 python -m pytest pipeline/tests/test_linking.py
-# optional OCR, in its own environment:
-python -m venv .venv-ocr && .venv-ocr/Scripts/pip install -r pipeline/requirements-ocr.txt
-.venv-ocr/Scripts/python -m pipeline.ocr_text --paper-dir <run>/papers/<paper_id>
+# optional OCR, in its own environment (Windows: .venv-ocr\Scripts\ for .venv-ocr/bin/):
+python -m venv .venv-ocr && .venv-ocr/bin/pip install -r pipeline/requirements-ocr.txt
+.venv-ocr/bin/python -m pipeline.ocr_text --paper-dir <run>/papers/<paper_id>
 ```
 
 AI tool used: Claude Code wrote the code, tests and this page at Jin's request.

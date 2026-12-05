@@ -104,9 +104,35 @@ def test_missing_input_file_is_an_error(paper):
     ("12a\n", "12a"), ("7", "7"), ("NR-7h", "NR-7h"), ("(14b)", "14b"), ("S3", "S3"),
     ("Figure 2", None), ("1 2 3", None), ("12a-12f, 13", None), ("R", None), ("Me", None),
     ("MKK4", None), ("NTRK1", None), ("Glu179", None), ("NH2", None), ("A4", "A4"), ("B9", "B9"), ("R2", None),
+    ("IC50", None), ("pIC50", None), ("EC50", None), ("Ki2", None), ("Fig1", None), ("Cl2", None), ("2026", None),
+    ("2", "2"), ("123", "123"),
 ])
 def test_label_pattern(text, label):
     assert as_label(text) == label
+
+
+def add_ocr(paper, lines):
+    """Write ocr_text.jsonl, as pipeline/ocr_text.py does, from (page, x0, y0, x1, y1, text)."""
+    write_jsonl(paper / "ocr_text.jsonl", [
+        {"paper_id": "fixture", "page": page, "block_id": f"fixture-p{page}-o{n}",
+         "x0": x0, "y0": y0, "x1": x1, "y1": y1, "text": text, "source": "ocr", "confidence": 0.9}
+        for n, (page, x0, y0, x1, y1, text) in enumerate(lines)])
+
+
+def test_label_found_only_by_ocr_is_used(paper):
+    # The page-2 drawing has no label in the PDF text; OCR reads 11 under it as "1l".
+    add_ocr(paper, [(2, 140, 184, 160, 194, "1l")])
+    link = drawing_links(link_paper(paper))["fixture-p2-0"]
+    assert (link["label"], link["status"], link["evidence_block_ids"]) == ("11", "ok", ["fixture-p2-o0"])
+
+
+def test_ocr_copy_of_a_pdf_label_does_not_tie(paper):
+    # OCR reads whole pages, so every PDF label comes back from OCR at almost the
+    # same place (here 0.5 pt to the right). The copies must not change any link.
+    pdf_labels = [block for block in read_jsonl(paper / "text.jsonl") if as_label(block["text"])]
+    add_ocr(paper, [(block["page"], block["x0"] + 0.5, block["y0"], block["x1"] + 0.5, block["y1"],
+                     block["text"].strip()) for block in pdf_labels])
+    assert link_paper(paper) == read_jsonl(paper / "expected_links.jsonl")
 
 
 def add_activity_table(paper, labels):

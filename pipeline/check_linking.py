@@ -2,8 +2,9 @@
 
 A development check, not a pipeline run. Regions and readings come from
 Will's committed MolGlyph run on MolDetV2 boxes (233 boxes, no margin),
-text from the PDF text layer or from OCR (pipeline/ocr_text.py), and there
-are no tables yet. A link is confirmed when the answer key has that label
+text from the PDF text layer, from OCR (pipeline/ocr_text.py), or both
+(PDF lines in text.jsonl and OCR lines in ocr_text.jsonl, as in a pipeline
+run), and there are no tables yet. A link is confirmed when the answer key has that label
 for the paper and its SMILES equals MolGlyph's reading of the box, and
 wrong when the reading matches a different label's molecule. Needs the
 course PDFs in data/internal/.
@@ -29,7 +30,7 @@ from pipeline.smoke import READING_COLUMNS, REGION_COLUMNS
 
 # Defaults, relative to the repo root; each can be changed on the command line.
 ROOT = Path(__file__).resolve().parents[1]
-RUN =ROOT / "benchmarks/results/willdaly/2026-10-06_moldetv2-molglyph-pad0_internal/predictions.csv"
+RUN = ROOT / "benchmarks/results/willdaly/2026-10-06_moldetv2-molglyph-pad0_internal/predictions.csv"
 KEY = ROOT / "data/internal/ground_truth_SMILES_confirmed_1,2,4,6,16,19.csv"
 OCR_TEXT = ROOT / "data/liba-jin/ocr_text"
 PAPERS = ["1", "2", "4", "6", "16", "19"]
@@ -121,9 +122,10 @@ def main() -> None:
         boxes = list(csv.DictReader(stream))
     with args.key.open(encoding="utf-8") as stream:
         key = list(csv.DictReader(stream))
-    units = ["block", "line", "word"] + (["ocr"] if args.ocr.exists() else [])
+    units = ["block", "line", "word"] + (["ocr", "line+ocr"] if args.ocr.exists() else [])
+    names = {"ocr": "OCR lines", "line+ocr": "PDF lines, plus OCR lines in ocr_text.jsonl"}
     for unit in units:
-        print(f"\nText: {'OCR lines' if unit == 'ocr' else 'one record per PDF ' + unit}")
+        print(f"\nText: {names.get(unit, 'one record per PDF ' + unit)}")
         print(f"{'paper':>6}" + "".join(f"{name:>11}" for name in COLUMNS))
         total = Counter()
         with tempfile.TemporaryDirectory() as tmp:
@@ -136,8 +138,10 @@ def main() -> None:
                         name = re.sub(r"(?i)^(compound|cmpd)\s+", "", row["name of molecule"].strip())
                         answers.setdefault(name, set()).add(canonical(row["canonical_SMILES"]))
                 folder = Path(tmp) / "papers" / paper_id
-                text = text_records(args.pdfs / f"{paper_id}.pdf", paper_id, unit, args.ocr)
+                text = text_records(args.pdfs / f"{paper_id}.pdf", paper_id, unit.split("+")[0], args.ocr)
                 write_inputs(folder, paper_id, mine, text)
+                if unit == "line+ocr":
+                    write_jsonl(folder / "ocr_text.jsonl", read_jsonl(args.ocr / f"{paper_id}.jsonl"))
                 counts = check_paper(folder, mine, answers)
                 total.update(counts)
                 print(f"{paper_id:>6}" + "".join(f"{counts[name]:>11}" for name in COLUMNS))
