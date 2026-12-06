@@ -239,3 +239,48 @@ def _hydrogens_on_ring_nitrogen(mol: Chem.RWMol, bonds: list[Bond]) -> set[int]:
         if any(atom.GetAtomicNum() == 7 and atom.IsInRing() for atom in neighbours):
             found.add(stars[0])
     return found
+
+
+# A drawn linker between two halves of a template (paper 4 Table 1).
+
+def _is_acyl(star: Chem.Atom) -> bool:
+    """True if this `*` hangs on a carbonyl carbon (C=O), as an amide's acid side does."""
+    carbon = star.GetNeighbors()[0]
+    return carbon.GetAtomicNum() == 6 and any(
+        bond.GetBondType() == Chem.BondType.DOUBLE and bond.GetOtherAtom(carbon).GetAtomicNum() == 8
+        for bond in carbon.GetBonds())
+
+
+def join_linker(ends: list[str], linker: str) -> str:
+    """Bond a two-ended linker between a template's two open ends; return canonical SMILES.
+
+    `ends` holds the template's sides (one `*` each) or the whole template
+    (two `*`). Which linker end goes where is decided by chemistry the drawing
+    implies, not by drawing order (readers number atoms in any order): the
+    linker's nitrogen end makes the amide with the end on a carbonyl, and its
+    other end takes the other side. Abstains unless there is exactly one
+    nitrogen end and exactly one carbonyl end, as in paper 4's PROTAC series.
+    """
+    link = parse_smiles(linker)
+    sides = [parse_smiles(end) for end in ends]
+    if link is None or any(side is None for side in sides):
+        raise Abstain("a template side or the linker is not valid SMILES")
+    link_stars = attachment_points(link)
+    side_stars = [(side, star) for side in sides for star in attachment_points(side)]
+    if len(link_stars) != 2 or len(side_stars) != 2 or any(star.GetDegree() != 1 for star in link_stars):
+        raise Abstain(f"linker has {len(link_stars)} ends and the template {len(side_stars)}; both need 2")
+    nitrogen = [star for star in link_stars if star.GetNeighbors()[0].GetAtomicNum() == 7]
+    acyl = [pair for pair in side_stars if pair[1].GetDegree() == 1 and _is_acyl(pair[1])]
+    if len(nitrogen) != 1 or len(acyl) != 1:
+        raise Abstain("cannot tell which end of the linker bonds to which side "
+                      f"({len(nitrogen)} nitrogen ends, {len(acyl)} carbonyl ends)")
+    other_link = next(star for star in link_stars if star.GetIdx() != nitrogen[0].GetIdx())
+    other_side = next(pair for pair in side_stars if pair is not acyl[0])
+    for number, (link_star, side_star) in enumerate(((nitrogen[0], acyl[0][1]), (other_link, other_side[1])), 1):
+        for atom in (link_star, side_star):
+            atom.SetAtomMapNum(number)
+            atom.SetIsotope(0)
+    combined = link
+    for side in dict.fromkeys(sides):  # a two-star template is one molecule, added once
+        combined = Chem.CombineMols(combined, side)
+    return _zip(Chem.RWMol(combined))
