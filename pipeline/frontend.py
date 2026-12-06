@@ -13,6 +13,7 @@ export belong to other owners and are not written here. Run from the repo root:
     uv run python -m pipeline.frontend --out data/pipeline_runs/frontend-all
     uv run python -m pipeline.frontend --pdf data/internal/2.pdf --paper-id 2 --out data/pipeline_runs/frontend-paper2
     uv run python -m pipeline.frontend --papers 2 4 19 --skip-detection --out data/pipeline_runs/tables-only
+    uv run python -m pipeline.frontend --table-strategy captions --ocr tesseract --out data/pipeline_runs/frontend-ocr
     uv run python -m pipeline.frontend --check data/pipeline_runs/frontend-all
 
 Choices that INTERFACES.md leaves open are marked DECISION so the team can confirm or change them.
@@ -39,6 +40,7 @@ import numpy as np
 import pymupdf
 from PIL import Image
 
+from pipeline import ocr as ocr_tools
 from pipeline.smoke import REGION_COLUMNS, git_revision, render_document, write_jsonl
 
 REPO = Path(__file__).resolve().parents[1]
@@ -55,7 +57,7 @@ VALID_STATUS = {"ok", "abstain", "error"}
 TABLE_KEYS = ("paper_id", "page", "table_id", "bbox", "scaffold_box_id", "columns", "rows", "status", "reason")
 # DECISION: two extra keys beyond the contract, always present (null when unknown): the table's caption text and
 # its footnote lines. The linker needs the caption to match "Table 3" mentions in the text.
-TABLE_EXTRA_KEYS = ("caption", "notes")
+TABLE_EXTRA_KEYS = ("caption", "notes", "text_source")
 COLUMN_KEYS = ("column_id", "heading")
 ROW_KEYS = ("row_id", "label", "cells")
 CELL_KEYS = ("cell_id", "column_id", "text", "box_id", "bbox", "evidence_block_ids")
@@ -94,6 +96,7 @@ class RawTable:
     notes: str | None = None       # footnote lines under the table
     block: Box | None = None       # caption through closing rule; scaffold drawings are looked for inside it
     reason: str | None = None      # set when a table was seen but could not be built: it becomes an abstain record
+    text_source: str = "pdf"       # "pdf" (the text layer) or "ocr" (read from a rendered image; no text blocks behind it)
 
 
 @dataclass
@@ -107,6 +110,7 @@ class Settings:
     vertical_strategy: str | None = None    # set either of these two to choose the strategies separately
     horizontal_strategy: str | None = None
     skip_detection: bool = False   # tables only: no regions, so no cell box_id and no scaffold_box_id
+    ocr: str = "off"               # "tesseract": read tables that have no text layer by OCR (needs --table-strategy captions)
 
     def __post_init__(self) -> None:
         if self.floor is None:
@@ -197,6 +201,32 @@ def gate_detection(det: Detection, accept: float, min_side_px: float = MIN_SIDE_
     return "uncertain", f"detector confidence {det.confidence:.2f} below {accept:g}"
 
 
+CONTAINED_SHARE = 0.9      # a box with this share of its area inside a larger, as confident box is a duplicate of it
+
+
+def suppress_contained(made: list[tuple[dict, tuple[int, int, int, int] | None]]) -> None:
+    """Reject, in place, boxes that sit inside a larger box of equal or higher confidence.
+
+    Paper 6 page 19: the whole NR-7h drawing was found (confidence 0.87) and so was its right half (0.50), and the
+    half was read as a different, wrong molecule. The duplicate stays in regions.csv as non_molecule with the box
+    that contains it, so the lost recall can be audited; its crop is not written. A small box with a higher
+    confidence than the large box around it is ambiguous and is kept.
+    """
+    kept = [i for i, (record, _) in enumerate(made) if record["gate"] != "non_molecule"]
+    box = lambda r: (r["x0"], r["y0"], r["x1"], r["y1"])
+    for i in kept:
+        record = made[i][0]
+        for j in kept:
+            other = made[j][0]
+            if i == j or area(box(record)) >= area(box(other)) or other["gate"] == "non_molecule":
+                continue
+            if overlap_fraction(box(record), box(other)) >= CONTAINED_SHARE and other["confidence"] >= record["confidence"]:
+                record.update(gate="non_molecule", reason=f"inside {other['box_id']}", crop_path="",
+                              crop_x0="", crop_y0="", crop_x1="", crop_y1="")
+                made[i] = (record, None)
+                break
+
+
 def make_regions(paper_id: str, page_no: int, page: dict, detections: list[Detection], accept: float,
                  pad: int) -> list[tuple[dict, tuple[int, int, int, int] | None]]:
     """One (regions.csv record, crop pixel box or None) per detection, in detector order.
@@ -221,6 +251,7 @@ def make_regions(paper_id: str, page_no: int, page: dict, detections: list[Detec
             record.update(crop_path=f"papers/{paper_id}/crops/{box_id}.png",
                           crop_x0=cx0, crop_y0=cy0, crop_x1=cx1, crop_y1=cy1)
         out.append((record, crop_px))
+    suppress_contained(out)
     return out
 
 
@@ -348,7 +379,7 @@ def table_record(paper_id: str, page_no: int, index: int, raw: RawTable, blocks:
         status, reason = "abstain", "table has fewer than two rows or two columns"
     elif not has_text:
         status, reason = "abstain", "no text found in the table cells"
-    elif not matched:
+    elif raw.text_source == "pdf" and not matched:
         status, reason = "abstain", ("cell text found but no text block overlaps the cells; the coordinates or "
                                      "the block granularity do not match the text blocks")
     else:
@@ -356,7 +387,7 @@ def table_record(paper_id: str, page_no: int, index: int, raw: RawTable, blocks:
     return {"paper_id": paper_id, "page": page_no, "table_id": table_id,
             "bbox": list(rounded(raw.bbox)), "scaffold_box_id": pick_scaffold(page_regions, raw.bbox, raw.block),
             "columns": columns, "rows": rows, "status": status, "reason": reason,
-            "caption": raw.caption, "notes": raw.notes}
+            "caption": raw.caption, "notes": raw.notes, "text_source": raw.text_source}
 
 
 # ---------------------------------------------------------------------------------------------------------
@@ -365,7 +396,8 @@ def table_record(paper_id: str, page_no: int, index: int, raw: RawTable, blocks:
 CAPTION_TABLE = re.compile(r"^\s*Table\s+S?\d+\.")
 CAPTION_ANY = re.compile(r"^\s*(Table|Figure|Scheme|Chart)\s+S?\d+\.")
 RULE_TOL = 0.75            # pt: rule pieces closer than this in y are one rule (rectangles draw each edge)
-MIN_RULE_WIDTH = 15.0
+MIN_RULE_WIDTH = 15.0      # a rule needs at least one piece this wide (short bond segments alone are not a rule)
+MIN_PIECE_WIDTH = 4.0      # but a narrow column (paper 2's 11 pt "X" column) has a narrow piece of the same rule
 FULL_WIDTH = 0.9           # a header rule must cover this share of the closing rule's width
 CLOSING_WIDTH = 0.8        # the closing rule must be this share of the caption's width
 SENTENCE_GAP = 8.0         # pt: words closer than this all along a line make it running text (a footnote)
@@ -390,11 +422,11 @@ def collect_rule_pieces(page) -> list[tuple[float, float, float]]:
             kind = item[0]
             if kind == "l":
                 p1, p2 = item[1], item[2]
-                if abs(p1.y - p2.y) <= 0.5 and abs(p2.x - p1.x) >= MIN_RULE_WIDTH:
+                if abs(p1.y - p2.y) <= 0.5 and abs(p2.x - p1.x) >= MIN_PIECE_WIDTH:
                     pieces.append(((p1.y + p2.y) / 2, min(p1.x, p2.x), max(p1.x, p2.x)))
             elif kind in ("re", "qu"):
                 rect = item[1] if kind == "re" else item[1].rect
-                if rect.height <= 2.5 and rect.width >= MIN_RULE_WIDTH:
+                if rect.height <= 2.5 and rect.width >= MIN_PIECE_WIDTH:
                     pieces.append((rect.y0, rect.x0, rect.x1))
     return pieces
 
@@ -438,6 +470,8 @@ def rule_groups(pieces: list[tuple[float, float, float]], tol: float = RULE_TOL)
     rules = []
     for items in grouped:
         spans = normalize_spans([(p[1], p[2]) for p in items])
+        if max(s[1] - s[0] for s in spans) < MIN_RULE_WIDTH:
+            continue                      # only short segments at this height: bonds of a drawing, not a table rule
         rules.append({"y": sum(p[0] for p in items) / len(items), "spans": spans,
                       "x0": min(s[0] for s in spans), "x1": max(s[1] for s in spans), "coverage": merged_width(spans)})
     return rules
@@ -678,22 +712,190 @@ def grid_from_drawings(layout: TableLayout, boxes: list[Box]) -> list[list[RawCe
     return rows
 
 
+# ---------------------------------------------------------------------------------------------------------
+# Tables with no text layer, read by OCR (optional: --ocr tesseract; the OCR itself is in pipeline/ocr.py)
+# ---------------------------------------------------------------------------------------------------------
+COLUMN_GAP_PT = 5.0         # whitespace at least this wide between two items splits a rule-less table into columns
+MIN_TEXT_WORDS = 5          # a picture with this many text-layer words inside it has a text layer after all
+MIN_LABELLED = 0.8          # an OCR'd table is believed only if at least this share of its rows has a label
+IMAGE_MAX_BELOW_PT = 250.0  # the picture of a table starts at most this far under its caption
+
+
+def merge_intervals(intervals: list[tuple[float, float]], gap: float) -> list[tuple[float, float]]:
+    merged: list[tuple[float, float]] = []
+    for a, b in sorted(intervals):
+        if merged and a - merged[-1][1] < gap:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], b))
+        else:
+            merged.append((a, b))
+    return merged
+
+
+def reading_order(words: list[dict]) -> list[dict]:
+    return [w for line in cluster_lines(words) for w in line]
+
+
+def row_bands(top: float, bottom: float, label_bands: list[tuple[float, float]], drawings: list[Box]) -> list[tuple[float, float]]:
+    """Vertical extent of each table row of a table without row lines.
+
+    A row is anchored on each text line of the label column, plus one for every group of drawings that no label is
+    near. A row's extent runs from halfway to the row above to halfway to the row below, so a drawing taller than
+    its text still falls inside its own row.
+    """
+    centres = sorted((a + b) / 2 for a, b in label_bands)
+    drawing_centres = sorted(sum((b[1] + b[3]) / 2 for b in row) / len(row) for row in rows_of_boxes(drawings))
+    steps = sorted(b - a for a, b in zip(centres or drawing_centres, (centres or drawing_centres)[1:]))
+    pitch = steps[len(steps) // 2] if steps else max(1.0, bottom - top)
+    for c in drawing_centres:
+        if all(abs(c - k) > 0.5 * pitch for k in centres):
+            centres.append(c)
+    if not centres:
+        return []                                                   # nothing to anchor a row on
+    centres.sort()
+    edges = [top] + [(a + b) / 2 for a, b in zip(centres, centres[1:])] + [bottom]
+    return list(zip(edges[:-1], edges[1:]))
+
+
+def grid_from_ocr_cells(layout: TableLayout, drawings: list[Box], region) -> list[list[RawCell]]:
+    """Grid of a ruled table whose text is not in the PDF (paper 2 Table 1), read cell by cell.
+
+    The columns are the rule's pieces; the rows come from the label column's text lines (and the drawings). A cell
+    that holds a detected drawing is left without text and is linked to its drawing by box_id. Any other cell is read
+    as a substituent (a bond and an atom label) if it looks like one, else as one line of text. Headings are read
+    in three modes and the subscripts of "R1".."R4" are read from the heading's corner.
+    """
+    cols = layout.columns
+    edges = [cols[0][0]] + [(cols[i][1] + cols[i + 1][0]) / 2 for i in range(len(cols) - 1)] + [cols[-1][1]]
+    body = (cols[0][0], layout.header_bottom_y, cols[-1][1], layout.closing_y)
+    drawings = [b for b in drawings if overlap_fraction(b, body) >= 0.5]
+    header_boxes = [(c[0], layout.top_y, c[1], layout.header_bottom_y) for c in cols]
+    headings = [region.heading(b) for b in header_boxes]
+    digits = [region.subscript_digit(b) if ocr_tools.R_HEADING.fullmatch(h.strip()) else None
+              for b, h in zip(header_boxes, headings)]
+    grid = [[RawCell(h, b) for h, b in zip(ocr_tools.number_r_headings(headings, digits), header_boxes)]]
+    labels = region.ink_rows(cols[0][0] + 1, cols[0][1] - 1, layout.header_bottom_y + 1, layout.closing_y - 1)
+    for y0, y1 in row_bands(layout.header_bottom_y, layout.closing_y, labels, drawings):
+        row = []
+        for i, c in enumerate(cols):
+            cell = (edges[i], y0, edges[i + 1], y1)
+            if any(edges[i] <= (b[0] + b[2]) / 2 < edges[i + 1] and y0 <= (b[1] + b[3]) / 2 < y1 for b in drawings):
+                text = ""                                           # a drawing: linked by box_id, not read
+            else:
+                inner = (c[0], y0, c[1], y1)
+                token = region.substituent(inner)
+                text = token if token is not None else region.text(inner)
+            row.append(RawCell(text, cell))
+        grid.append(row)
+    labelled = sum(1 for row in grid[1:] if row[0].text.strip())
+    if len(grid) < 3 or labelled < MIN_LABELLED * (len(grid) - 1):
+        return []                                                   # not credible as a table: let the caller abstain
+    return grid
+
+
+def image_table_box(caption: Box, drawings: list[Box], words: list[dict], image_boxes) -> Box | None:
+    """The embedded picture that holds a table's body (paper 4 Tables 1 and 5): below the caption, in its column, with
+    several detected drawings inside and no text layer. The largest such picture."""
+    best, best_area = None, 0.0
+    for image in image_boxes:
+        if not caption[3] - 5 <= image[1] <= caption[3] + IMAGE_MAX_BELOW_PT or x_overlap(image[0], image[2], caption[0], caption[2]) < 5:
+            continue
+        inside = [b for b in drawings if overlap_fraction(b, image) >= 0.5]
+        text = [w for w in words if overlap_fraction((w["x0"], w["y0"], w["x1"], w["y1"]), image) >= 0.5]
+        if len(inside) >= MIN_DRAWINGS and len(text) < MIN_TEXT_WORDS and area(image) > best_area:
+            best, best_area = tuple(image), area(image)
+    return best
+
+
+def grid_from_ocr_words(words: list[dict], drawings: list[Box], region_box: Box) -> list[list[RawCell]] | None:
+    """Grid of a table with no rules, from OCR words and the drawings detected in it (paper 4 Tables 1 and 5).
+
+    Rows are anchored on the label words (the words left of every drawing that contain a digit: JB170, 42, CCT400028)
+    and the drawings. Everything above the first label is the header. Words inside a drawing, and any word sitting in
+    a drawing's columns below the header, are noise read from the structures and are dropped. Columns are the gaps of
+    white space between what is left. Returns None if no rows can be found.
+    """
+    drawings = [b for b in drawings if overlap_fraction(b, region_box) >= 0.5]
+    if len(drawings) < MIN_DRAWINGS:
+        return None
+    box_of = lambda w: (w["x0"], w["y0"], w["x1"], w["y1"])
+    cx = lambda w: (w["x0"] + w["x1"]) / 2
+    cy = lambda w: (w["y0"] + w["y1"]) / 2
+    words = [w for w in words if not any(overlap_fraction(box_of(w), d) >= 0.5 for d in drawings)]
+    left_of_drawings = min(b[0] for b in drawings)
+    labels = [w for w in words if cx(w) < left_of_drawings and re.search(r"\d", w["text"])]
+    if not labels:
+        return None
+    centres = sorted(sum((b[1] + b[3]) / 2 for b in row) / len(row) for row in rows_of_boxes(drawings))
+    steps = sorted(b - a for a, b in zip(centres, centres[1:]))
+    pitch = steps[len(steps) // 2] if steps else 20.0
+    header_bottom = max(region_box[1], min(cy(w) for w in labels) - pitch / 2)
+    header = [w for w in words if cy(w) < header_bottom]
+    drawing_columns = merge_intervals([(b[0] - 2, b[2] + 2) for b in drawings], 0.0)
+    body = [w for w in words if cy(w) >= header_bottom and not any(a <= cx(w) <= b for a, b in drawing_columns)]
+    columns = merge_intervals([(w["x0"], w["x1"]) for w in body] + [(b[0], b[2]) for b in drawings], COLUMN_GAP_PT)
+
+    def column_of(x: float) -> int:
+        for i, (a, b) in enumerate(columns):
+            if a - COLUMN_GAP_PT / 2 <= x <= b + COLUMN_GAP_PT / 2:
+                return i
+        return min(range(len(columns)), key=lambda i: min(abs(x - columns[i][0]), abs(x - columns[i][1])))
+
+    headings: list[list[dict]] = [[] for _ in columns]
+    for w in reading_order(header):
+        headings[column_of(cx(w))].append(w)
+    grid = [[RawCell(join_words(headings[i]), (a, region_box[1], b, header_bottom)) for i, (a, b) in enumerate(columns)]]
+    label_bands = [(w["y0"], w["y1"]) for w in labels]
+    for y0, y1 in row_bands(header_bottom, region_box[3], label_bands, drawings):
+        if not any(y0 <= (b[1] + b[3]) / 2 < y1 for b in drawings):
+            continue                                                # a row of a structure table holds a structure
+        cells: list[list[dict]] = [[] for _ in columns]
+        for w in body:
+            if y0 <= cy(w) < y1:
+                cells[column_of(cx(w))].append(w)
+        grid.append([RawCell(join_words(reading_order(cells[i])), (a - 1, y0, b + 1, y1)) for i, (a, b) in enumerate(columns)])
+    labelled = sum(1 for row in grid[1:] if row[0].text.strip())
+    if len(grid) < 3 or labelled < MIN_LABELLED * (len(grid) - 1) or not any(c.text for c in grid[0]):
+        return None                                                 # a table that is not credible is not returned
+    return grid
+
+
+def ocr_image_table(caption: Box, caption_text: str, drawings: list[Box], words: list[dict], image_boxes, render) -> RawTable | None:
+    """Read a rule-less table that is an embedded picture; None if there is no such picture or OCR finds no rows."""
+    region_box = image_table_box(caption, drawings, words, image_boxes)
+    region = render(region_box) if region_box else None
+    if region is None:
+        return None
+    inside = [b for b in drawings if overlap_fraction(b, region_box) >= 0.5]
+    grid = grid_from_ocr_words(region.words(mask=inside), drawings, region_box)
+    if grid is None or len(grid) < 2 or not any(c.text for row in grid[1:] for c in row):
+        return None
+    block = (caption[0], caption[1], max(caption[2], region_box[2]), region_box[3])
+    return RawTable(bbox=region_box, grid=grid, caption=caption_text, block=block, text_source="ocr")
+
+
 def table_from_caption(caption: dict, rules: list[dict], words: list[dict], exclude: list[Box],
-                       next_caption_y: float | None) -> RawTable:
+                       next_caption_y: float | None, render=None, image_boxes=()) -> RawTable:
     box = (caption["x0"], caption["y0"], caption["x1"], caption["y1"])
     text = " ".join(caption["text"].split())
     layout, reason = locate_table(box, rules, next_caption_y)
     if layout is None:
-        return RawTable(bbox=box, grid=[], caption=text, block=box, reason=reason)
+        read = ocr_image_table(box, text, exclude, words, image_boxes, render) if render is not None else None
+        return read or RawTable(bbox=box, grid=[], caption=text, block=box, reason=reason)
     grid, notes = extract_grid(layout, words, exclude)
     grid = split_two_up(grid)
     bbox = (layout.columns[0][0], layout.top_y, layout.columns[-1][1], layout.closing_y)
     block = (box[0], box[1], max(box[2], bbox[2]), layout.closing_y)
-    reason = None
+    reason, source = None, "pdf"
     if len(grid) < 2:
         header_has_text = any(c.text for c in grid[0])
         drawings = [b for b in exclude if overlap_fraction(b, bbox) >= 0.5 and (b[1] + b[3]) / 2 >= layout.header_bottom_y]
-        if len(drawings) >= MIN_DRAWINGS:
+        # only a table whose rows hold structures is worth OCR: assembly needs nothing else, and OCR of a plain data table
+        # (paper 1 Table 1) gave junk labels and a footnote as a row that the label check could not tell from real ones
+        region = render((bbox[0] - 2, bbox[1] - 2, bbox[2] + 2, bbox[3] + 2)) if render is not None and drawings else None
+        read = grid_from_ocr_cells(layout, drawings, region) if region is not None else []
+        if len(read) >= 2 and any(c.text for row in read[1:] for c in row):
+            grid, notes, source = split_two_up(read), None, "ocr"      # the text was read from the rendered page
+        elif len(drawings) >= MIN_DRAWINGS:
             grid = grid[:1] + grid_from_drawings(layout, drawings)
             reason = (f"no text layer in the table; rows built from {len(drawings)} detected drawings only "
                       f"(labels and values need OCR)")
@@ -701,13 +903,14 @@ def table_from_caption(caption: dict, rules: list[dict], words: list[dict], excl
             reason = "no text layer in the table's area (its contents are an image, outlined text or drawings)"
         else:
             reason = "no body text between the header rule and the closing rule"
-    return RawTable(bbox=bbox, grid=grid, caption=text, notes=notes, block=block, reason=reason)
+    return RawTable(bbox=bbox, grid=grid, caption=text, notes=notes, block=block, reason=reason, text_source=source)
 
 
-def captioned_tables(page, page_no: int, blocks: list[dict], regions: list[dict]) -> list[RawTable]:
+def captioned_tables(page, page_no: int, blocks: list[dict], regions: list[dict], ocr=None) -> list[RawTable]:
     """One table per 'Table N.' caption on the page, built from the rules and words between caption and closing rule.
 
-    Needs the molecule regions found so far on this page so atom labels of drawings are not read as cell text.
+    Needs the molecule regions found so far on this page so atom labels of drawings are not read as cell text. With an
+    `ocr` engine (pipeline/ocr.py), a table that has no text layer is read from a render of the page instead.
     """
     page_blocks = [b for b in blocks if b["page"] == page_no]
     captions = sorted((b for b in page_blocks if CAPTION_TABLE.match(b["text"])), key=lambda b: b["y0"])
@@ -718,7 +921,10 @@ def captioned_tables(page, page_no: int, blocks: list[dict], regions: list[dict]
     exclude = [(r["x0"], r["y0"], r["x1"], r["y1"]) for r in regions
                if r["page"] == page_no and r["gate"] in ("molecule", "uncertain")]
     all_captions = [b for b in page_blocks if CAPTION_ANY.match(b["text"])]
-    return [table_from_caption(c, rules, words, exclude, next_caption_below(c, all_captions)) for c in captions]
+    render = (lambda region_box: ocr.render(page, region_box)) if ocr is not None else None
+    image_boxes = [tuple(i["bbox"]) for i in page.get_image_info()] if ocr is not None and hasattr(page, "get_image_info") else []
+    return [table_from_caption(c, rules, words, exclude, next_caption_below(c, all_captions), render, image_boxes)
+            for c in captions]
 
 
 # ---------------------------------------------------------------------------------------------------------
@@ -755,7 +961,7 @@ def package_versions() -> dict[str, str]:
 # ---------------------------------------------------------------------------------------------------------
 # Running
 # ---------------------------------------------------------------------------------------------------------
-def process_paper(pdf: Path, paper_id: str, out: Path, detector, settings: Settings) -> dict:
+def process_paper(pdf: Path, paper_id: str, out: Path, detector, settings: Settings, ocr=None) -> dict:
     """Render, detect, gate and find tables for one paper; write its files; return counts."""
     with pymupdf.open(pdf) as doc:
         if not doc.is_pdf or doc.needs_pass or len(doc) == 0:
@@ -778,7 +984,7 @@ def process_paper(pdf: Path, paper_id: str, out: Path, detector, settings: Setti
                         Image.fromarray(image[y0:y1, x0:x1]).save(out / record["crop_path"])
                     regions.append(record)
             if settings.table_strategy == "captions":
-                raw_tables = captioned_tables(doc[page_no - 1], page_no, blocks, regions)
+                raw_tables = captioned_tables(doc[page_no - 1], page_no, blocks, regions, ocr)
             else:
                 raw_tables = raw_tables_from_page(doc[page_no - 1], settings.table_strategy,
                                                   settings.vertical_strategy, settings.horizontal_strategy)
@@ -791,7 +997,7 @@ def process_paper(pdf: Path, paper_id: str, out: Path, detector, settings: Setti
 
 
 def run_frontend(papers: dict[str, Path], out: Path, settings: Settings, detector=None, dataset: str = "internal",
-                 command: list[str] | None = None) -> dict:
+                 command: list[str] | None = None, ocr=None) -> dict:
     """Run the front end over `papers` ({paper_id: pdf}) into a NEW directory and write run.json.
 
     Failures are recorded in run.json and re-raised: an exception never becomes a successful empty run.
@@ -803,6 +1009,16 @@ def run_frontend(papers: dict[str, Path], out: Path, settings: Settings, detecto
         raise ValueError("need 0 <= floor <= conf <= 1")
     if not 72 <= settings.dpi <= 600:
         raise ValueError("dpi must be between 72 and 600")
+    if settings.ocr not in ("off", "tesseract"):
+        raise ValueError("ocr must be off or tesseract")
+    if settings.ocr == "tesseract":
+        if settings.table_strategy != "captions":
+            raise ValueError("--ocr reads the tables found by --table-strategy captions")
+        if ocr is None:
+            if not ocr_tools.ocr_available():
+                raise RuntimeError("--ocr tesseract needs the tesseract program and the pytesseract package: "
+                                   "`brew install tesseract` and `uv add --optional ocr pytesseract`")
+            ocr = ocr_tools.TesseractOcr()
     inputs = {pid: {"file": Path(pdf).name, "sha256": hashlib.sha256(Path(pdf).resolve(strict=True).read_bytes()).hexdigest()}
               for pid, pdf in papers.items()}
     started = time.perf_counter()
@@ -815,7 +1031,8 @@ def run_frontend(papers: dict[str, Path], out: Path, settings: Settings, detecto
         "settings": {"dpi": settings.dpi, "accept_conf": settings.conf, "detector_floor": settings.floor,
                      "pad_px": settings.pad, "device": settings.device, "table_strategy": settings.table_strategy,
                      "vertical_strategy": settings.vertical_strategy, "horizontal_strategy": settings.horizontal_strategy,
-                     "skip_detection": settings.skip_detection, "min_side_px": MIN_SIDE_PX, "max_aspect": MAX_ASPECT},
+                     "skip_detection": settings.skip_detection, "ocr": settings.ocr, "min_side_px": MIN_SIDE_PX,
+                     "max_aspect": MAX_ASPECT},
         "command": command or ["python", "-m", "pipeline.frontend"], "status": "running", "stages": {},
         "notes": "Front-end stage only: reading, linking, assembly and export are not run, so there is no predictions.csv.",
     }
@@ -825,9 +1042,11 @@ def run_frontend(papers: dict[str, Path], out: Path, settings: Settings, detecto
         elif detector is None:
             detector = MolDetV2Detector(settings.floor, settings.device)
             meta["versions"]["moldetv2_weights"] = "/".join(MolDetV2Detector.WEIGHTS)
+        if settings.ocr == "tesseract":
+            meta["versions"]["tesseract"] = ocr_tools.tesseract_version()
         per_paper = {}
         for paper_id, pdf in papers.items():
-            per_paper[paper_id] = process_paper(Path(pdf), paper_id, out, detector, settings)
+            per_paper[paper_id] = process_paper(Path(pdf), paper_id, out, detector, settings, ocr)
             stats = per_paper[paper_id]
             print(f"paper {paper_id}: {stats['pages']} pages, {stats['regions']} regions {stats['by_gate']}, "
                   f"{stats['tables']} tables {stats['tables_by_status']}", flush=True)
@@ -972,6 +1191,9 @@ def main(argv: list[str] | None = None) -> int:
                         help="column detection; with --horizontal-strategy it replaces --table-strategy")
     parser.add_argument("--horizontal-strategy", choices=["lines", "lines_strict", "text"], help="row detection")
     parser.add_argument("--skip-detection", action="store_true", help="tables only (no MolDetV2, no weights needed)")
+    parser.add_argument("--ocr", choices=["off", "tesseract"], default=Settings.ocr,
+                        help="tesseract: read tables that have no text layer (outlined text, embedded pictures) by OCR; "
+                             "needs --table-strategy captions, the tesseract program and pytesseract")
     args = parser.parse_args(argv)
 
     if args.check:
@@ -991,7 +1213,7 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("PDF not found: " + ", ".join(missing) + " (see data/README.md for the internal papers)")
     settings = Settings(dpi=args.dpi, conf=args.conf, floor=args.floor, pad=args.pad, device=args.device,
                         table_strategy=args.table_strategy, vertical_strategy=args.vertical_strategy,
-                        horizontal_strategy=args.horizontal_strategy, skip_detection=args.skip_detection)
+                        horizontal_strategy=args.horizontal_strategy, skip_detection=args.skip_detection, ocr=args.ocr)
     run_frontend(papers, args.out, settings, dataset=dataset, command=["python", "-m", "pipeline.frontend", *sys.argv[1:]])
     problems = validate_run(args.out)
     if problems:

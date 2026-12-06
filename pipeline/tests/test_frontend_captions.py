@@ -462,3 +462,28 @@ def test_captioned_tables_finds_each_table_and_links_its_scaffold_drawing():
 def test_a_page_without_table_captions_yields_no_tables():
     page = FakePage(pieces(100, COLS2), [])
     assert frontend.captioned_tables(page, 1, [caption_block("Figure 1. A figure", 10, 20)], []) == []
+
+
+# ---------------------------------------------------------------------------------------------------------
+# Narrow columns: paper 2 page 5, Table 1 has an 11.3 pt "X" column whose rule piece used to be thrown away
+# ---------------------------------------------------------------------------------------------------------
+P2_COLS = [(63.5, 102.6), (102.9, 131.5), (131.8, 161.2), (161.5, 183.4), (183.7, 227.2), (227.5, 238.8), (239.1, 279.4)]
+
+
+def test_a_narrow_column_piece_of_a_real_rule_is_kept():
+    page = FakePage(pieces(143.5, P2_COLS) + pieces(170.5, P2_COLS) + pieces(732.0, [(63.5, 279.4)]), [])
+    groups = frontend.rule_groups(frontend.collect_rule_pieces(page))
+    layout, reason = frontend.locate_table((51.5, 60.0, 261.3, 81.7), groups)
+    assert reason is None and len(layout.columns) == 7                       # it was 6: the X column vanished
+    assert layout.columns[5] == (227.5, 238.8) and layout.closing_y == pytest.approx(732.0, abs=0.3)
+
+
+def test_short_horizontal_segments_alone_are_not_a_rule():
+    """Bonds of a drawing are short horizontal lines; at the same height they must not look like a table rule."""
+    bonds = pieces(100.0, [(60, 72), (90, 102), (120, 132)]) + pieces(130.0, [(60, 72), (90, 102)])
+    assert frontend.rule_groups(frontend.collect_rule_pieces(FakePage(bonds, []))) == []
+
+
+def test_a_narrow_piece_counts_only_next_to_a_wide_one():
+    with_wide = frontend.rule_groups(frontend.collect_rule_pieces(FakePage(pieces(100.0, [(60, 100), (101, 111)]), [])))
+    assert len(with_wide) == 1 and with_wide[0]["spans"] == [(60, 100), (101, 111)]
