@@ -17,5 +17,6 @@ Compared with `../2026-11-10_frontend_internal/` (the run before OCR):
 | Still abstain | | paper 1 Table 1 (no structures), paper 19 Tables 2, 7, 11 |
 
 The OCR'd tables have correct row labels and drawing links; some headings and a few value cells (half-life, one warhead) are wrong or empty, see
-`pipeline/FRONTEND.md`. The chain (reading, assembly, export, score) has NOT been rerun on this output. Page images and crops are not committed
-(papers 1, 2 and 6 are CC BY-NC-ND).
+`pipeline/FRONTEND.md`. The chain (reading, assembly, export, score) has NOT been rerun on this output. Page images, crops and `text.jsonl` (the papers'
+full text, removed on 2026-12-06 and gitignored) are not committed (papers 1, 2 and 6 are CC BY-NC-ND).
+Rerun the command above to regenerate them.
