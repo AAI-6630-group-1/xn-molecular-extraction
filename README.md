@@ -60,6 +60,44 @@ To run on a GPU on Northeastern's Explorer cluster, see [hpc/README.md](hpc/READ
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for how we use issues, branches, and the project board.
 
+## Run the whole pipeline (task 2.4)
+
+One command takes PDFs to SMILES and scores the result. First install the OCR extra and the [Tesseract](https://tesseract-ocr.github.io/tessdoc/Installation.html) program, which reads tables that are drawn as outlines or pictures instead of text (`brew install tesseract` on macOS, `apt install tesseract-ocr` on Linux):
+
+```bash
+uv sync --extra ocr
+```
+
+Then, with the six internal papers in `data/internal/`:
+
+```bash
+uv run python -m pipeline.run --out data/pipeline_runs/<date>_<name>
+```
+
+[`pipeline/run.py`](pipeline/run.py) runs each stage's own command in order and stops at the first one that fails:
+
+| Stage | Command it runs | Writes (per paper, in `papers/<paper_id>/`) |
+|---|---|---|
+| Front end (Peter) | `pipeline.frontend --table-strategy captions --ocr tesseract` | page images, `text.jsonl`, `regions.csv`, crops, `tables.jsonl` |
+| Placeholder split | `pipeline.placeholders` | extra `-part1`/`-part2` regions for drawings with a `LINKER` box |
+| Reading (Bijay) | `pipeline.reading` | `readings.csv`: MolGlyph, MolScribe and a consensus row per crop |
+| Linking (Jin) | `pipeline.linking`, once per paper | `links.jsonl`: compound labels tied to drawings and table rows |
+| Assembly (Will) | `pipeline.assembly` | `assemblies.jsonl`: scaffold plus table substituents as full molecules |
+| Export (Will) | `pipeline.export` | `predictions.csv` (run folder), provenance and rejections |
+| Score | `benchmarks/score.py` | `scores.csv`, `matches.csv`: precision and recall against the ground truth |
+
+Other ways to run it:
+
+```bash
+# one PDF of your own (no ground truth, so it is not scored)
+uv run python -m pipeline.run --pdf paper.pdf --paper-id mypaper --out data/pipeline_runs/mypaper
+
+# rerun from a later stage after a code change, reusing the earlier stages' files
+uv run python -m pipeline.run --run data/pipeline_runs/<date>_<name> --from assembly
+```
+
+Everything runs on a CPU: the six papers took about 4.5 minutes on an M1 Pro laptop (front end 68 s, reading 189 s, the rest under 3 s), after the model weights had downloaded. `--device cuda` (or `mps`) speeds up detection and reading. MolDetV2, MolGlyph and MolScribe weights download on the first run. The commands, exit codes and times are recorded under `runner` in the run's `run.json`. Run folders stay out of git; to share one, copy its small files to `benchmarks/results/<handle>/` as described in [pipeline/INTERFACES.md](pipeline/INTERFACES.md).
+
 ## Benchmark code (task 1.2)
 
 Each person's benchmarking code lives in `benchmarks/<handle>/` with its own README; the scorers they share are in `benchmarks/`.
@@ -80,6 +118,7 @@ Phase 2 modules live in `pipeline/`, one per stage. They hand data to each other
 
 | Where | What it is |
 |---|---|
+| [`pipeline/run.py`](pipeline/run.py) | One command for the whole pipeline, PDF to scored SMILES (see [Run the whole pipeline](#run-the-whole-pipeline-task-24)) |
 | [`pipeline/INTERFACES.md`](pipeline/INTERFACES.md) | The file contract: the fields, IDs, statuses and joins that every stage reads and writes |
 | [`pipeline/smoke.py`](pipeline/smoke.py) | CPU smoke run: renders one PDF and writes every stage file with the model stages stubbed. It checks plumbing, not accuracy |
 | [`pipeline/frontend.py`](pipeline/frontend.py) | Front end (Peter): renders pages and text, finds molecule regions with MolDetV2 and gates them, writes crops, and builds `tables.jsonl` from `Table N.` captions and the drawn table rules. Helper scripts in [`pipeline/tools/`](pipeline/tools) list, show and draw a run's tables |
