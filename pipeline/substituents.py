@@ -99,6 +99,10 @@ def text_fragment(text: str) -> str | None:
     could be phenethyl or 4-ethylphenyl, so that row abstains.
     """
     cleaned = _clean(text).lstrip(_LEADING_BOND).replace(" ", "")
+    if not cleaned and _clean(text):
+        # A cell holding only a dash means nothing is drawn at that position
+        # (paper 2 Table 1, compound 16): a hydrogen.
+        return "*[H]"
     if cleaned in FRAGMENTS:
         return FRAGMENTS[cleaned]
     return _n_alkyl(cleaned)
@@ -153,14 +157,15 @@ def linker_fragment(text: str) -> str | None:
     return LINKERS.get(_clean(text).strip(_LEADING_BOND).replace(" ", ""))
 
 
-_RING_ATOM = re.compile(r"(CH|N|C\((.+)\))")
+_RING_ATOM = re.compile(r"(CH|C|N|C\((.+)\))")
 
 
 def ring_atom(text: str) -> tuple[str, str | None] | None:
     """Read a cell naming a ring atom: (element, substituent fragment or None).
 
     Paper 19 writes them with their ring bonds (`-CH=`, `-N=`, `-C(Cl)=`) or
-    bare (`CH`, `N`). `C(X)` is a ring carbon carrying X, which must itself be
+    bare (`CH`, `N`); paper 2's X column writes a bare `C`, whose substituent
+    sits in its own R column. `C(X)` is a ring carbon carrying X, which must itself be
     in the abbreviation table.
     """
     cleaned = _clean(text).replace(" ", "").strip("-–—−=")

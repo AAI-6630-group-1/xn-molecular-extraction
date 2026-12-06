@@ -213,9 +213,37 @@ def test_linker_fragment(text, expected):
 @pytest.mark.parametrize("text, expected", [
     ("-CH=", ("C", None)), ("-N=", ("N", None)), ("CH", ("C", None)), ("N", ("N", None)),
     ("-C(Cl)=", ("C", "*Cl")), ("-C(CN)=", ("C", "*C#N")), ("-C(foo)=", None), ("Me", None),
+    ("C", ("C", None)),  # paper 2 Table 1, column X
 ])
 def test_ring_atom(text, expected):
     assert ring_atom(text) == expected
+
+
+# Paper 2 Table 1's scaffold as MolGlyph reads it: X is a ring atom carrying R2.
+P2_SCAFFOLD = "**1c(*)c(*)cc(Nc2nc3cc(C#N)ccc3[nH]2)c1*"
+P2_LABELS = {0: "R[2]", 1: "X", 3: "R[4]", 5: "R[3]", 21: "R[1]"}
+P2_HEADINGS = ["R1", "R2", "R3", "R4", "X"]
+MORPHOLINE = "*N1CCOCC1"
+
+
+def test_bare_ring_carbon_with_its_own_r_column():
+    # compound 9: R2 = F on X = C (answer key SMILES)
+    pieces = [(1, "*[H]"), (2, "*F"), (3, "*[H]"), (4, MORPHOLINE), (None, "ring:C")]
+    assert join(P2_SCAFFOLD, pieces, P2_HEADINGS, P2_LABELS) == (
+        "N#Cc1ccc2[nH]c(Nc3ccc(N4CCOCC4)c(F)c3)nc2c1")
+
+
+def test_hydrogen_on_a_ring_nitrogen_is_dropped():
+    # compound 16: X = N, and the table still gives its position a hydrogen (answer key SMILES)
+    pieces = [(1, "*[H]"), (2, "*[H]"), (3, "*[H]"), (4, MORPHOLINE), (None, "ring:N")]
+    assert join(P2_SCAFFOLD, pieces, P2_HEADINGS, P2_LABELS) == (
+        "N#Cc1ccc2[nH]c(Nc3ccc(N4CCOCC4)nc3)nc2c1")
+
+
+def test_a_real_group_on_a_ring_nitrogen_still_abstains():
+    pieces = [(1, "*[H]"), (2, "*F"), (3, "*[H]"), (4, MORPHOLINE), (None, "ring:N")]
+    with pytest.raises(Abstain):
+        join(P2_SCAFFOLD, pieces, P2_HEADINGS, P2_LABELS)
 
 
 def test_same_label():
@@ -234,6 +262,7 @@ def test_every_abbreviation_is_a_one_point_fragment():
 @pytest.mark.parametrize("text, fragment", [
     ("OMe", "*OC"), ("-F", "*F"), ("–OCH₃", "*OC"), (" CF3 ", "*C(F)(F)F"), ("H", "*[H]"),
     ("4-F-Ph", None), ("morpholine", None), ("", None), ("me", None),
+    ("-", "*[H]"), (" – ", "*[H]"),  # a dash alone: nothing drawn there
     # paper 19, Table 6 spellings
     ("-CH2-CH3", "*CC"), ("nC3H7", "*CCC"), ("nC6H13", "*CCCCCC"), ("cyclo-prop", "*C1CC1"),
     ("-CH2-iprop", "*CC(C)C"), ("-(CH2)2-iprop", "*CCC(C)C"), ("c-hexyl", "*C1CCCCC1"),
