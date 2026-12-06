@@ -96,7 +96,7 @@ uv run python -m pipeline.run --pdf paper.pdf --paper-id mypaper --out data/pipe
 uv run python -m pipeline.run --run data/pipeline_runs/<date>_<name> --from assembly
 ```
 
-Everything runs on a CPU; `--device cuda` (or `mps`) speeds up detection and reading. MolDetV2, MolGlyph and MolScribe weights download on the first run. The commands, exit codes and times are recorded under `runner` in the run's `run.json`. Run folders stay out of git; to share one, copy its small files to `benchmarks/results/<handle>/` as described in [pipeline/INTERFACES.md](pipeline/INTERFACES.md).
+Everything runs on a CPU: the six papers took about 4.5 minutes on an M1 Pro laptop (front end 68 s, reading 189 s, the rest under 3 s), after the model weights had downloaded. `--device cuda` (or `mps`) speeds up detection and reading. MolDetV2, MolGlyph and MolScribe weights download on the first run. The commands, exit codes and times are recorded under `runner` in the run's `run.json`. Run folders stay out of git; to share one, copy its small files to `benchmarks/results/<handle>/` as described in [pipeline/INTERFACES.md](pipeline/INTERFACES.md).
 
 ## Benchmark code (task 1.2)
 
