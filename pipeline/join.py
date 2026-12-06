@@ -213,4 +213,29 @@ def join(scaffold_smiles: str, pieces: list[tuple[int | None, str]],
     # Ring atoms and linker twins only change or append atoms, so `targets` stays valid.
     bonds = [bond for index, (_, piece) in zip(targets, pieces)
              for bond in _place_piece(combined, index, piece)]
-    return _zip(_add_fragments(combined, bonds))
+    try:
+        return _zip(_add_fragments(Chem.RWMol(combined), bonds))
+    except Abstain:
+        on_ring_n = _hydrogens_on_ring_nitrogen(combined, bonds)
+        if not on_ring_n:
+            raise
+    # A table that fills both a ring atom and the position drawn on it (paper 2:
+    # X = N with R2 = H) asks for a hydrogen on an aromatic nitrogen, which is
+    # not a valid molecule. A pyridine N carries nothing, so drop that hydrogen.
+    kept = [bond for bond in bonds if bond[0][0] not in on_ring_n]
+    mol = _add_fragments(Chem.RWMol(combined), kept)
+    for index in sorted(on_ring_n, reverse=True):  # scaffold atoms come first, so indices hold
+        mol.RemoveAtom(index)
+    return _zip(mol)
+
+
+def _hydrogens_on_ring_nitrogen(mol: Chem.RWMol, bonds: list[Bond]) -> set[int]:
+    """Scaffold stars that a hydrogen fills and that sit on a ring nitrogen."""
+    found = set()
+    for stars, piece in bonds:
+        if len(stars) != 1 or Chem.CanonSmiles(piece) != Chem.CanonSmiles("*[H]"):
+            continue
+        neighbours = mol.GetAtomWithIdx(stars[0]).GetNeighbors()
+        if any(atom.GetAtomicNum() == 7 and atom.IsInRing() for atom in neighbours):
+            found.add(stars[0])
+    return found

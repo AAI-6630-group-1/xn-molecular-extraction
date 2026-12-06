@@ -68,8 +68,9 @@ For each row of each table:
    drawing's orientation, and `CH=CH` or `CH(OH)-CH(OH)` need stereochemistry
    the table does not give, so those rows abstain. A cell with a drawing uses
    that box's reading, which must have exactly one `*`. A ring-atom cell
-   (`-CH=`, `-N=`, `CH`, `N`, or `-C(X)=` for a ring carbon carrying X) names
-   the atom that replaces the `*`.
+   (`-CH=`, `-N=`, `CH`, `C`, `N`, or `-C(X)=` for a ring carbon carrying X)
+   names the atom that replaces the `*`. A cell holding only a dash means
+   nothing is drawn there and reads as hydrogen (paper 2 Table 1, compound 16).
 4. **Positions.** Three cases are certain. The reader kept each `*`'s drawn
    label (MolGlyph's raw output does: `<a>5:A</a>`) and every column heading
    matches exactly one label (`Ra` matches `R[a]`, ignoring brackets and case);
@@ -81,7 +82,10 @@ For each row of each table:
    between two atoms outside a ring; it is split in two so the linker bonds to
    both sides. A substituent's `*` must be an end atom. Each pair of `*` atoms
    that should meet gets the same atom-map number, and RDKit's `molzip`
-   replaces the pair with a bond. The result is written as canonical SMILES
+   replaces the pair with a bond. If that fails only because a hydrogen sits on
+   a ring nitrogen (paper 2: X = N while its R2 column still says H), the join
+   is retried without that hydrogen; any other group on a ring N still
+   abstains. The result is written as canonical SMILES
    (`MolToSmiles`, default settings).
 
 Every other case is an abstention with a reason and no SMILES: unknown
