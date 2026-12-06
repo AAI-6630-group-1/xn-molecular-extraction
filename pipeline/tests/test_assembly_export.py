@@ -13,13 +13,15 @@ import sys
 from pathlib import Path
 
 import pytest
+from rdkit import Chem
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / "benchmarks"))
 
 from pipeline import smoke
-from pipeline.assembly import Abstain, assemble_row, assemble_run, join
+from pipeline.assembly import Abstain, assemble_linker_row, assemble_row, assemble_run, join
+from pipeline.join import join_linker
 from pipeline.export import export_run
 from pipeline.phase1_run import convert
 from pipeline.stage_io import (PREDICTION_COLUMNS, attachment_points, labelled_scaffold, parse_smiles,
@@ -335,3 +337,73 @@ def test_export_marks_a_frontend_run_as_e2e(run):
     export_run(run)
     meta = json.loads(meta_path.read_text())
     assert (meta["task"], meta["producer_task"]) == ("e2e", "frontend")
+
+
+# --- linker tables (paper 4 Table 1) ----------------------------------------
+
+# The two sides of paper 4's LINKER template as MolGlyph reads them after
+# pipeline/placeholders.py splits it, and three of Table 1's drawn linkers.
+P4_WARHEAD = "*c1cccc2c1C(=O)N(C1CCC(=O)NC1=O)C2=O"
+P4_LIGAND = "*C(=O)c1ccc(Nc2ncc3c(n2)-c2ccc(Cl)cc2C(c2c(F)cccc2OC)=NC3)cc1OC"
+P4_ANSWERS = {  # answer-key SMILES
+    "JB170": ("*OCC(=O)NCCOCCOCCN*", "COc1cc(Nc2ncc3c(n2)-c2ccc(Cl)cc2C(c2c(F)cccc2OC)=NC3)ccc1C(=O)"
+              "NCCOCCOCCNC(=O)COc1cccc2c1C(=O)N(C1CCC(=O)NC1=O)C2=O"),
+    "46": ("*NCCCCCN1CCN(CCO*)CC1", "COc1cc(Nc2ncc3c(n2)-c2ccc(Cl)cc2C(c2c(F)cccc2OC)=NC3)ccc1C(=O)"
+           "NCCCCCN1CCN(CCOc2cccc3c2C(=O)N(C2CCC(=O)NC2=O)C3=O)CC1"),
+    "51": ("*OCCOCCOCCO[C@@H]1CCN(*)C1", "COc1cc(Nc2ncc3c(n2)-c2ccc(Cl)cc2C(c2c(F)cccc2OC)=NC3)ccc1C(=O)"
+           "N1CC[C@@H](OCCOCCOCCOc2cccc3c2C(=O)N(C2CCC(=O)NC2=O)C3=O)C1"),
+}
+
+
+@pytest.mark.parametrize("label", sorted(P4_ANSWERS))
+def test_join_linker_matches_answer_key(label):
+    linker, answer = P4_ANSWERS[label]
+    canonical = Chem.CanonSmiles(answer)
+    assert join_linker([P4_WARHEAD, P4_LIGAND], linker) == canonical
+    assert join_linker([P4_LIGAND, P4_WARHEAD], linker) == canonical  # side order doesn't matter
+
+
+@pytest.mark.parametrize("ends, linker, reason", [
+    ([P4_WARHEAD, P4_LIGAND], "*NCCN*", "2 nitrogen ends"),             # both ends N: can't orient
+    ([P4_WARHEAD, P4_WARHEAD], "*OCCN*", "0 carbonyl ends"),            # no amide partner
+    ([P4_WARHEAD, P4_LIGAND], "*OCC", "linker has 1 ends"),
+])
+def test_join_linker_abstains_instead_of_guessing(ends, linker, reason):
+    with pytest.raises(Abstain, match=reason):
+        join_linker(ends, linker)
+
+
+def _linker_table(warheads=("", "")):
+    """Paper 4 Table 1 in miniature: label, drawn linker, a measurement, and an optional warhead column."""
+    columns = [{"column_id": "c0", "heading": "Compd"}, {"column_id": "c1", "heading": "Structure"},
+               {"column_id": "c2", "heading": "DC50 (nM)"}, {"column_id": "c3", "heading": "CRBN warhead"}]
+    rows = [{"row_id": f"t-r{n}", "label": label,
+             "cells": [{"column_id": "c0", "text": label}, {"column_id": "c1", "box_id": f"L{n}"},
+                       {"column_id": "c2", "text": value}, {"column_id": "c3", "text": warhead}]}
+            for n, (label, value, warhead) in enumerate(zip(("JB170", "46"), ("39", "n.d."), warheads))]
+    table = {"paper_id": "4", "table_id": "t", "scaffold_box_id": "T", "columns": columns, "rows": rows}
+    readings = {box: [{"reader": "molglyph", "smiles": smiles, "status": "ok", "raw": smiles}]
+                for box, smiles in (("T-part1", P4_WARHEAD), ("T-part2", P4_LIGAND),
+                                    ("L0", P4_ANSWERS["JB170"][0]), ("L1", P4_ANSWERS["46"][0]))}
+    return table, readings, {"T": ["T-part1", "T-part2"]}
+
+
+def test_linker_row_is_assembled_from_the_template_sides():
+    table, readings, parts = _linker_table()
+    records = [assemble_linker_row(table, row, [], readings, parts) for row in table["rows"]]
+    assert [r["status"] for r in records] == ["ok", "ok"]
+    assert records[1]["smiles"] == Chem.CanonSmiles(P4_ANSWERS["46"][1])
+    assert records[1]["source_box_ids"] == ["T-part1", "T-part2", "L1"] and records[1]["method"] == "linker_assembly"
+
+
+def test_linker_row_abstains_when_a_part_is_named_in_words():
+    # paper 4 Table 5: the warhead varies by name (thalidomide, PD), so no row is built
+    table, readings, parts = _linker_table(warheads=("thalidomide", "PD"))
+    record = assemble_linker_row(table, table["rows"][0], [], readings, parts)
+    assert record["status"] == "abstain" and "CRBN warhead" in record["reason"]
+
+
+def test_linker_row_abstains_without_template_sides():
+    table, readings, _ = _linker_table()
+    record = assemble_linker_row(table, table["rows"][0], [], readings, {})
+    assert record["status"] == "abstain" and "T has no reading" in record["reason"]

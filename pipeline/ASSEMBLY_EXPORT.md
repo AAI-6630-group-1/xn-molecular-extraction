@@ -20,6 +20,7 @@ answer-key molecules, most of them drawn this way.
 From the repo root, after `uv sync` (CPU only, no model downloads):
 
 ```bash
+uv run python -m pipeline.placeholders data/pipeline_runs/<run_id>   # after the front end, before reading
 uv run python -m pipeline.assembly data/pipeline_runs/<run_id>
 uv run python -m pipeline.export data/pipeline_runs/<run_id>
 uv run python benchmarks/score.py data/pipeline_runs/<run_id>
@@ -43,11 +44,12 @@ records.
 |---|---|
 | `assembly.py` | The table side. `find_scaffold` and `_scaffold_for_row` find the row's scaffold and its reading; `_filling_columns` picks the columns that fill a position; `read_cell` reads one cell (`_read_text_cell`, `_read_drawn_cell` or `_read_ring_cell`); `assemble_row`, `assemble_paper` and `assemble_run` write the records |
 | `join.py` | The chemistry side. `match_positions` decides which `*` each column fills (by drawn label, by R number, or one-to-one); `_place_piece` prepares each `*` as a substituent, linker or ring atom; `_add_fragments` numbers the pairs and `_zip` bonds them with RDKit `molzip`. `join` runs these steps in order |
+| `placeholders.py` | A stage of its own, run between the front end and reading. `find_frames` finds a framed text box (a `LINKER` placeholder) in a molecule crop, `bond_ends` finds where bonds touch it, and `split_crop` whites it out, writes `R` at each bond end and cuts the crop in two; `split_paper` adds each side to `regions.csv` as `<box_id>-part1`/`-part2` with `parent_box_id` |
 | `substituents.py` | The two text lookups: table heading to R position (`R1` is position 1), and cell text to a fragment (`OMe` is `*OC`). 111 spellings of 53 groups, plus straight chains written as `nC<n>H<2n+1>` |
 | `export.py` | `export_drawings` and `export_assemblies` pick the predictions; `_molecule_problem` gives the shared rejection reasons (`parse_failure`, `unresolved_wildcard`); `_prediction_row`, `_provenance_row` and `_rejection` build the output rows; `export_run` writes the three files |
 | `stage_io.py` | Reading and writing the stage files, and `select_reading`, the rule for choosing one reading per box |
 | `phase1_run.py` | Converts a committed Phase 1 benchmark run into a pipeline run folder, so the module runs on real readings before the other modules exist |
-| `tests/test_assembly_export.py` | 40 tests; `tests/fixtures/assembly_run/` holds the sample input and expected output |
+| `tests/test_assembly_export.py` | 97 tests (parametrized cases counted); `tests/test_placeholders.py` covers the split on drawn images; `tests/fixtures/assembly_run/` holds the sample input and expected output |
 
 ## How assembly decides
 
@@ -95,6 +97,25 @@ between two atoms, a scaffold position with no column, no linked
 scaffold, an invalid product. A malformed record becomes `status=error` for that
 row and the run continues. Each record keeps the cell text, how it was read and
 the fragment used, so a wrong molecule can be traced to the cell that caused it.
+
+### Linker tables
+
+Paper 4 Table 1 has no R column. Its template is drawn with a `LINKER` box
+between a thalidomide and the Aurora A ligand, and each row draws its linker
+as a chain with two open ends. MolGlyph can't read the template whole (it
+returns an invalid SMILES), but reads each side correctly once
+`placeholders.py` has split it and put an `R` where each bond met the box.
+
+When a row's R-group path finds no R column, `assemble_linker_row` tries this
+instead: exactly one drawn cell whose reading has two `*` (the linker), and a
+template with two sides of one `*` each (or one reading with two `*`).
+`join_linker` decides the orientation from chemistry, not drawing order: the
+linker's nitrogen end makes the amide with the side whose `*` is on a
+carbonyl, and the other end takes the other side. It abstains unless there is
+exactly one of each. The row also abstains when another column names a part
+in words (paper 4 Table 5's `CRBN warhead`: thalidomide or PD), because that
+part isn't drawn and the paper doesn't say where the linker attaches to it.
+Records made this way have `method=linker_assembly`.
 
 ## How export decides
 
@@ -243,6 +264,12 @@ design, so they are a development set, not a test of generalization.
   `morpholin-4-yl` and anything drawn as text formulae beyond the list abstain.
 - **Cross-page tables** work only if linking supplies the scaffold; the
   prediction's location is the scaffold's page, and provenance lists the rest.
+- **Parts named in words.** Paper 4 Table 5 varies the CRBN warhead by name
+  (thalidomide, PD). Mapping a name to a structure would also need its
+  attachment point, which the paper varies, so those rows abstain (2 answer-key
+  compounds, 50 and CCT400028).
+- **Placeholder split** handles one horizontal box with one bond on each side.
+  A vertical box, two boxes or a branch inside the box is left unsplit.
 - **Tables with one row per position** (`R1 = H, R2 = Me` in a caption or a
   transposed table) are not handled.
 
