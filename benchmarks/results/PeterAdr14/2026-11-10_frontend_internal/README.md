@@ -1,8 +1,10 @@
 # Front end on the six internal papers (2026-11-10)
 
 Output of `pipeline/frontend.py` (PR #111) on papers 1, 2, 4, 6, 16 and 19,
-uploaded by Peter on 2026-11-10. Per paper: `pages.jsonl`, `text.jsonl`,
-`regions.csv` and `tables.jsonl`, in the layout of `pipeline/INTERFACES.md`.
+uploaded by Peter on 2026-11-10. Per paper: `pages.jsonl`, `regions.csv` and
+`tables.jsonl`, in the layout of `pipeline/INTERFACES.md`. `text.jsonl` (the
+papers' full text) was removed on 2026-12-06 and is gitignored, for the same
+licence reason as the images below; rerunning the front end regenerates it.
 
 The page images (`pages/`, about 120 MB) and molecule crops (`crops/`) were left
 out, following CONTRIBUTING.md: they are rendered from the papers, and papers 1,

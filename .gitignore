@@ -25,6 +25,10 @@ data/*
 *.pth
 *.ckpt
 *.safetensors
+# Full text of the papers (pipeline text layer and OCR). Papers 1, 2 and 6 are
+# CC BY-NC-ND, and the repo is public; rerun the front end to regenerate.
+benchmarks/results/**/text.jsonl
+benchmarks/results/**/ocr_text.jsonl
 
 # OS and editor
 .DS_Store
