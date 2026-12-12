@@ -78,6 +78,12 @@ def record(run_dir: Path, log: list[dict], status: str) -> None:
         return
     meta = json.loads(path.read_text(encoding="utf-8"))
     meta["runner"] = {"status": status, "command": ["python", "-m", "pipeline.run", *sys.argv[1:]], "steps": log}
+    # The front end writes status "frontend_complete" and a note that no predictions exist. Once the
+    # runner has gone further, say what actually ran so the top of run.json is not stale (#25).
+    stages = list(dict.fromkeys(step["stage"] for step in log))
+    meta["status"] = status
+    meta["notes"] = (f"Stages run by pipeline.run: {', '.join(stages)}."
+                     + (" predictions.csv is written." if status == "complete" and "export" in stages else ""))
     path.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
 
 
