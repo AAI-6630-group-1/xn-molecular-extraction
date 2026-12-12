@@ -97,3 +97,19 @@ def test_a_failed_stage_stops_the_run_and_is_recorded(tmp_path, monkeypatch):
     meta = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
     assert meta["runner"]["status"] == "error at assembly"
     assert meta["runner"]["steps"][0]["exit"] == 3
+    assert meta["status"] == "error at assembly"
+    assert "predictions.csv" not in meta["notes"]
+
+
+def test_a_finished_run_replaces_the_front_end_status(tmp_path, monkeypatch):
+    run_dir = _fake_run_folder(tmp_path)
+    (run_dir / "run.json").write_text(json.dumps({
+        "status": "frontend_complete",
+        "notes": "Front-end stage only: reading, linking, assembly and export are not run, so there is no predictions.csv.",
+    }) + "\n", encoding="utf-8")
+    args = _args(["--run", str(run_dir), "--from", "assembly"])["args"]
+    monkeypatch.setattr(runner.subprocess, "run", lambda command, cwd: subprocess.CompletedProcess(command, 0))
+    assert runner.run(run_dir, ["assembly", "export", "score"], args) == 0
+    meta = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
+    assert meta["status"] == "complete"
+    assert meta["notes"] == "Stages run by pipeline.run: assembly, export, score. predictions.csv is written."
