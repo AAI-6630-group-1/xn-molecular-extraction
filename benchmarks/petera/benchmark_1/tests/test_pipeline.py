@@ -412,9 +412,14 @@ class RepoHygieneTests(unittest.TestCase):
     root = Path(__file__).resolve().parents[1]
 
     def test_results_folder_is_not_git_ignored(self):
-        lines = [line.strip() for line in (self.root / ".gitignore").read_text().splitlines()]
-        self.assertNotIn("results/", lines)
-        self.assertNotIn("results", lines)
+        # every .gitignore that applies to this folder, from here up to the repo root (the local one is optional:
+        # it was never committed, so this must not fail when it is missing); none may hide the results folder
+        for path in (p / ".gitignore" for p in [self.root, *self.root.parents[:3]]):
+            if not path.exists():
+                continue
+            lines = [line.strip() for line in path.read_text().splitlines()]
+            for pattern in ("results/", "results", "/results/", "/results", "**/results/"):
+                self.assertNotIn(pattern, lines, f"{path} ignores the results folder")
 
     def test_readme_does_not_claim_the_code_was_never_run_on_the_cluster(self):
         text = (self.root / "README.md").read_text()
